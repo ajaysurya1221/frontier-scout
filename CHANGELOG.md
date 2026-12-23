@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Require an exact single command and literal arguments for an automatic Bash allow.
+  Extra arguments and shell syntax require review. Blocked commands still take precedence.
+- Leave Bash grants to the hook. The decision model can only tighten its result.
+  Existing policies still load and the old relaxation threshold is ignored.
+- Recompile and replace both settings and hooks. See the [upgrade steps](README.md#full-setup-policy--local-hooks).
+
 ## 2.2.0 - 2026-10-08
 
 This release repairs the PR scope verifier and the Action. Versions up to and including 2.1.0

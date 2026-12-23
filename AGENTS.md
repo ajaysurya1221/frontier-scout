@@ -66,8 +66,10 @@ Frontier Scout governs **itself**: `frontier-scout.policy.json` + `policy.lock.j
 repo are gated by the compiled policy (allow/deny/ask) and write receipts to the gitignored
 `.frontier-scout/receipts/`. The policy allows the normal dev surface (edits under
 `frontier_scout/**`/`tests/**`/`docs/**`, `pytest`/`ruff`/`mypy`/`make`/`git`/`gh`, the
-`gitnexus` MCP) and approval-gates CI config, secrets, and the guardrails themselves
-(policy/lock/hooks). To change it: edit `frontier-scout.policy.json`, re-run
+`gitnexus` MCP). Bash grants come only from exact, simple commands in the hook.
+Additional arguments and shell syntax require approval unless blocked. The optional
+decision model may only tighten decisions. The policy also approval-gates CI config,
+secrets, and the guardrails themselves (policy/lock/hooks). To change it: edit `frontier-scout.policy.json`, re-run
 `frontier-scout agent compile --repo . --out .`, and commit. The CI verify workflow
 (`.github/workflows/frontier-scout-verify.yml`) runs in **`--advisory`** mode (warns, never
 blocks). It installs this repository's own source from the pull request, so it cannot serve as

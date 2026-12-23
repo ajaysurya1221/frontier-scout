@@ -34,8 +34,9 @@ def test_dogfood_decisions_protect_the_repo():
     p = _policy_dict()
     assert hr.decide("Bash", {"command": "rm -rf /tmp/x"}, p)[0] == "deny"
     assert hr.decide("Bash", {"command": "git push --force"}, p)[0] == "deny"
-    assert hr.decide("Bash", {"command": "pytest -q"}, p)[0] == "allow"
-    assert hr.decide("Bash", {"command": "git push origin main"}, p)[0] == "allow"
+    assert hr.decide("Bash", {"command": "pytest"}, p)[0] == "allow"
+    assert hr.decide("Bash", {"command": "pytest -q"}, p)[0] == "ask"
+    assert hr.decide("Bash", {"command": "git push origin main"}, p)[0] == "ask"
     assert hr.decide("Edit", {"file_path": "frontier_scout/agent_firewall/compile.py"}, p)[0] == "allow"
     # CI config + the guardrails themselves are approval-gated, not silently editable.
     assert hr.decide("Edit", {"file_path": ".github/workflows/ci.yml"}, p)[0] == "ask"
@@ -49,4 +50,7 @@ def test_eval_substring_is_not_blocked():
     """Regression: 'eval' must NOT be a blocked substring (it would deny `pytest
     tests/test_eval*` and anything containing 'eval')."""
     p = _policy_dict()
-    assert hr.decide("Bash", {"command": "pytest tests/test_evaluate_thing.py"}, p)[0] == "allow"
+    command = "pytest tests/test_evaluate_thing.py"
+    assert hr.decide("Bash", {"command": command}, p)[0] == "ask"
+    p["allowed_shell_commands"].append(command)
+    assert hr.decide("Bash", {"command": command}, p)[0] == "allow"

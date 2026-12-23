@@ -16,6 +16,7 @@ Artifacts written (under ``out_dir``, with the policy + lock at ``repo`` root):
 from __future__ import annotations
 
 import json
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from frontier_scout import __version__
@@ -146,11 +147,13 @@ def build_permissions(policy: AgentPolicy) -> dict[str, list[str]]:
     if "network" in policy.approval_gates:
         ask.append("WebFetch")
 
-    allow: list[str] = [f"Bash({c}:*)" for c in policy.allowed_shell_commands if c]
+    # Only PreToolUse grants Bash. Native prefix rules would independently
+    # grant extra arguments, including via a generic allowed_tools entry.
+    allow: list[str] = []
     for glob in policy.allowed_file_globs:
         allow += [f"Edit({glob})", f"Write({glob})"]
     allow += [f"mcp__{s}__*" for s in policy.mcp_server_allowlist if s]
-    allow += [t for t in policy.allowed_tools if t]
+    allow += [t for t in policy.allowed_tools if t and not fnmatchcase("Bash", t.partition("(")[0].strip())]
 
     # de-dup while preserving order
     return {

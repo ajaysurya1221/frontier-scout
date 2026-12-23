@@ -264,7 +264,7 @@ def explain_policy(policy: AgentPolicy) -> str:
     ]
     lines += _section("Allowed tools", policy.allowed_tools)
     lines += _section("Blocked tools", policy.blocked_tools)
-    lines += _section("Allowed shell commands", policy.allowed_shell_commands)
+    lines += _section("Allowed shell commands (exact simple commands only)", policy.allowed_shell_commands)
     lines += _section("Blocked shell commands", policy.blocked_shell_commands)
     lines += _section("Allowed file globs", policy.allowed_file_globs)
     lines += _section("Protected file globs", policy.protected_file_globs)
@@ -277,7 +277,7 @@ def explain_policy(policy: AgentPolicy) -> str:
             "Decision model (opt-in, advisory, fail-closed):",
             f"  {spec.provider} {spec.model} at {spec.base_url}; key from ${spec.key_env}; "
             f"timeout {spec.timeout_seconds}s",
-            f"  relax ask -> allow at confidence >= {spec.relax_ask_to_allow_at}; "
+            f"  tighten only: ask at risk >= {spec.ask_at}; "
             f"deny at risk >= {spec.deny_at}; scope {', '.join(spec.scope)}",
         ]
     if policy.policy_notes:

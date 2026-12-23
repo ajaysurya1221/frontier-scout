@@ -35,7 +35,8 @@ The `PreToolUse` hook decides **allow / deny / ask** for each real tool call and
 writes a redacted receipt to `.frontier-scout/receipts/`. Example outcomes under
 the sample policy:
 
-- `pytest -q` → **allow** (allowlisted command)
+- `pytest` → **allow** (exact entry in the sample policy)
+- `pytest -q` → **ask** (the additional argument needs its own entry)
 - editing `src/calculator.py` → **allow** (allowed path)
 - editing `app/migrations/0001.py` → **ask** (protected path)
 - `rm -rf …` → **deny** (blocked command)
