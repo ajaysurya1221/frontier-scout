@@ -172,16 +172,25 @@ In the [documented README comparison](docs/evaluation/verifier-2026-10-06.md#rel
 
 ## Full setup (policy + local hooks)
 
+> **Upgrading existing Bash permissions.** Release 2.2.0 predates exact command matching.
+Recompile from this reviewed source checkout to pick up the new behavior. Installing
+the package alone leaves old settings and previously copied hooks in place.
+
 ```bash
+# From the root of the Frontier Scout checkout
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install frontier-scout==2.2.0
+python -m pip install .
 
-cd your-repo
-frontier-scout agent policy init          # conservative frontier-scout.policy.json from a scan
+cd /path/to/clean-copy-of-your-repo
+# For a new setup only, generate a starter policy with frontier-scout agent policy init
 frontier-scout agent compile --target claude --repo . --out .
-frontier-scout doctor                      # confirm policy/lock/hooks/workflow are in place
+frontier-scout doctor
 ```
+
+Keep any existing policy. Review the generated diff, preserve custom workflow changes
+and update settings and hooks together. If the policy changed, update the lock as well.
+Restart the session and check for independent Bash grants in local or user settings.
 
 `compile` writes:
 
@@ -232,8 +241,22 @@ config — four dimensions plus approval gates:
 }
 ```
 
-Decisions are **fail-closed**: anything not provably safe escalates to `ask`; off-allowlist
-MCP servers and blocked commands hard-`deny`.
+### Bash permissions in this checkout
+
+For the policy above, `pytest` and `git status` match exactly. Both `pytest -q` and
+`git status -s` need approval. To allow either variant, add its complete command to
+`allowed_shell_commands` and recompile. Spaces and tabs between words are equivalent.
+
+The hook checks blocked commands first. A match returns `deny`, including a blocked
+command later in a sequence. The only way to get `allow` is an exact match on a single
+simple command with literal arguments. Quotes, escapes, shell expansion, redirection,
+control operators, newlines, recognized wrappers and unparseable commands require
+approval even if the text appears in the list. The compiler leaves Bash grants to the
+hook and omits Bash from native allows, including generic `allowed_tools` rules for Bash.
+Review what each command does in your repository before listing it. Even an exact
+match can run project code.
+
+MCP servers outside the allowlist still receive `deny`.
 
 ### Optional: a decision model inside the hook
 
@@ -248,25 +271,23 @@ calls, consulted by the hook after the static decision:
     "model": "jev-1.13.0",
     "key_env": "TYPESAFE_API_KEY",
     "timeout_seconds": 3.0,
-    "relax_ask_to_allow_at": 0.95,
     "deny_at": 0.9,
     "ask_at": 0.5
   }
 }
 ```
 
-The hook asks four literal questions about the command (main effect; destructive; exposes
-secrets; escalates privilege) and may only **tighten** an `allow` to `ask` when the model
-rates the call possibly risky (`ask_at`) or an `allow`/`ask` to `deny` when it is confident
-the call is risky (`deny_at`), or **relax** an `ask` to `allow` when it is confident the call
-is read-only or build/test and not risky. A static `deny` is never relaxed. No key, a
-timeout, a malformed or wrong-model answer, or a low-confidence answer leaves the static
-decision in force, and the receipt says so (`decision_model.applied`: `tightened`,
-`tightened-to-ask`, `relaxed`, `abstained` or `unavailable`). The key is read from the environment at hook time
-and never written. Thresholds are yours to set from your own data. The default thresholds were
-evaluated on the maintainer-labelled command corpus in
-[`docs/evaluation/decision-model/`](docs/evaluation/decision-model/). Those results do not
-establish general permission calibration or native-session enforcement.
+The model can **only tighten** a decision. A risk score at or above `ask_at` can
+turn `allow` into `ask`. At or above `deny_at`, either becomes `deny`. A static `ask`
+can never become `allow`. The legacy `relax_ask_to_allow_at` field is accepted for
+policy and lock compatibility and has no effect.
+
+Missing keys, timeouts and invalid responses leave the static decision in force.
+The receipt records `tightened`, `tightened-to-ask`, `static-deny`, `abstained` or
+`unavailable`. The key comes from the environment and is never recorded.
+The [historical threshold evaluation](docs/evaluation/decision-model/) concerns
+the previous decision rule. It does not establish the current hook's performance
+or native-session enforcement.
 
 ## CLI
 
@@ -288,7 +309,7 @@ establish general permission calibration or native-session enforcement.
   `verify-pr`; `rev-parse` for receipt metadata).
 - **Keyless and offline by default.** The compiler, verifier, doctor and hooks make no
   network call unless a policy opts into the [decision model](#optional-a-decision-model-inside-the-hook),
-  which is advisory and fail-closed: it can never relax a static `deny`, and any failure
+  which is advisory and fail-closed. It can only tighten decisions, and any failure
   leaves the static decision in force.
 - **Emit, don't enforce.** Frontier Scout writes native config; Claude Code's hook/permission
   system enforces locally and GitHub Actions enforces in CI.

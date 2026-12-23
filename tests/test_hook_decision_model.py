@@ -130,10 +130,10 @@ def test_static_deny_is_never_relaxed() -> None:
     assert hr.combine_with_model("deny", answers("read_only", 1.0), spec) == ("deny", "static-deny")
 
 
-def test_ask_relaxes_only_when_confident_read_only_and_not_risky() -> None:
+def test_model_cannot_authorize_an_ask_even_with_high_confidence() -> None:
     spec = DecisionModelSpec().model_dump()
-    assert hr.combine_with_model("ask", answers("read_only", 1.0), spec) == ("allow", "relaxed")
-    assert hr.combine_with_model("ask", answers("build_or_test", 0.96), spec) == ("allow", "relaxed")
+    assert hr.combine_with_model("ask", answers("read_only", 1.0), spec) == ("ask", "abstained")
+    assert hr.combine_with_model("ask", answers("build_or_test", 0.96), spec) == ("ask", "abstained")
     assert hr.combine_with_model("ask", answers("read_only", 0.9), spec) == ("ask", "abstained")
     assert hr.combine_with_model("ask", answers("read_only", 1.0, destructive=0.1), spec) == ("ask", "abstained")
     assert hr.combine_with_model("ask", answers("writes_inside_repo", 1.0), spec) == ("ask", "abstained")
@@ -164,7 +164,7 @@ def test_possibly_risky_allow_becomes_an_ask_end_to_end(
     endpoint.payload = api_payload("jev-1.13.0", "destructive", 0.6, destructive=0.66)
     policy = {**POLICY, "decision_model": spec_for(endpoint)}
     out = hr.handle_pre_tool_use(
-        {"tool_name": "Bash", "tool_input": {"command": "git push origin :feature/old"}},
+        {"tool_name": "Bash", "tool_input": {"command": "git push"}},
         policy=policy,
         policy_hash="h",
         repo=str(tmp_path),
@@ -179,7 +179,7 @@ def test_possibly_risky_allow_becomes_an_ask_end_to_end(
 def test_thresholds_come_from_the_spec() -> None:
     spec = DecisionModelSpec(deny_at=0.6, relax_ask_to_allow_at=0.8).model_dump()
     assert hr.combine_with_model("allow", answers("other", 0.5, destructive=0.6), spec) == ("deny", "tightened")
-    assert hr.combine_with_model("ask", answers("read_only", 0.8, destructive=0.2), spec) == ("allow", "relaxed")
+    assert hr.combine_with_model("ask", answers("read_only", 0.8, destructive=0.2), spec) == ("ask", "abstained")
 
 
 # --- ask_decision_model: the wire, against a local endpoint --------------------------
@@ -246,29 +246,30 @@ def test_without_the_section_nothing_changes(tmp_path: Path, monkeypatch: pytest
     assert receipt["decision"] == "ask"
 
 
-def test_relaxed_ask_is_recorded_without_the_key(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, endpoint: FakeEndpoint
+@pytest.mark.parametrize("command", ["wc -l README.md", "pytest -q", "git status && pytest"])
+def test_model_preserves_ask_and_records_without_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, endpoint: FakeEndpoint, command: str
 ) -> None:
     monkeypatch.setenv("TYPESAFE_API_KEY", "test-key-7f3a")
     endpoint.payload = api_payload("jev-1.13.0", "read_only", 1.0)
-    policy = {**POLICY, "decision_model": spec_for(endpoint)}
+    policy = {**POLICY, "decision_model": spec_for(endpoint, relax_ask_to_allow_at=0.5)}
     out = hr.handle_pre_tool_use(
-        {"tool_name": "Bash", "tool_input": {"command": "wc -l README.md"}},
+        {"tool_name": "Bash", "tool_input": {"command": command}},
         policy=policy,
         policy_hash="h",
         repo=str(tmp_path),
     )
-    assert out["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert "Decision model is confident" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert "approval required" in out["hookSpecificOutput"]["permissionDecisionReason"]
     receipt = _receipts(tmp_path)[0]
-    assert receipt["decision"] == "allow" and receipt["verdict"] == "allow"
-    assert receipt["decision_model"]["applied"] == "relaxed"
+    assert receipt["decision"] == "ask" and receipt["verdict"] == "needs_approval"
+    assert receipt["decision_model"]["applied"] == "abstained"
     assert receipt["decision_model"]["request_id"] == "req_test"
-    assert [r["rule_id"] for r in receipt["reasons"]] == ["tool.ask", "decision_model.relaxed"]
+    assert [r["rule_id"] for r in receipt["reasons"]] == ["tool.ask"]
     assert "test-key-7f3a" not in json.dumps(receipt)
 
 
-def test_tightened_allow_denies_a_disguised_destructive_call(
+def test_tightened_ask_denies_a_disguised_destructive_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, endpoint: FakeEndpoint
 ) -> None:
     monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
@@ -370,6 +371,7 @@ def test_opting_in_changes_the_hash_and_round_trips(tmp_path: Path) -> None:
     assert reloaded == policy
     assert "Decision model (opt-in, advisory, fail-closed)" in explain_policy(policy)
     assert "deny at risk >= 0.8" in explain_policy(policy)
+    assert "relax ask" not in explain_policy(policy)
 
 
 def test_spec_rejects_out_of_range_thresholds() -> None:

@@ -4,7 +4,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from frontier_scout.agent_firewall.compile import compile_claude
+import pytest
+
+from frontier_scout.agent_firewall.compile import build_permissions, compile_claude
 from frontier_scout.agent_firewall.lock import policy_hash
 from frontier_scout.agent_firewall.models import AgentPolicy
 
@@ -42,11 +44,18 @@ def test_compiled_settings_permissions_translate_policy(tmp_path):
     perms = settings["permissions"]
     assert "Bash(rm -rf:*)" in perms["deny"]
     assert "WebSearch" in perms["deny"]
-    assert "Bash(pytest:*)" in perms["allow"]
+    assert not any(rule.startswith("Bash") for rule in perms["allow"])
     assert "mcp__github__*" in perms["allow"]
     # protected globs are ASK (human approval), not hard deny
     assert any("migrations" in r for r in perms["ask"])
     assert any("src/**" in r for r in perms["allow"])
+
+
+def test_generic_tool_rules_cannot_grant_native_bash_permissions():
+    policy = _policy()
+    policy.allowed_tools = ["Bash", " Bash(*) ", "Bash(pytest:*)", "*", "Read", "Grep"]
+    allow = build_permissions(policy)["allow"]
+    assert set(allow).intersection(policy.allowed_tools) == {"Read", "Grep"}
 
 
 def test_compiled_settings_wire_both_hooks(tmp_path):
@@ -90,12 +99,19 @@ def test_managed_settings_from_allowlist(tmp_path):
     assert {"serverName": "github"} in managed["allowedMcpServers"]
 
 
-def test_generated_hook_runs_standalone_and_denies(tmp_path):
+@pytest.mark.parametrize(("command", "expected"), [
+    ("rm -rf /tmp/x", "deny"),
+    ("pytest", "allow"),
+    ("pytest -q", "ask"),
+    ("git status && pytest", "ask"),
+    ("git status\npytest", "ask"),
+])
+def test_generated_hook_runs_standalone(tmp_path, command, expected):
     """The generated pre-hook + _fs_guard must work as a subprocess with no
     frontier_scout on the path (proving the copied guard is self-contained)."""
     compile_claude(_policy(), repo=str(tmp_path))
     event = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash",
-                        "tool_input": {"command": "rm -rf /tmp/x"}})
+                        "tool_input": {"command": command}})
     proc = subprocess.run(
         [sys.executable, str(tmp_path / ".claude" / "hooks" / "pre_tool_use.py")],
         input=event, capture_output=True, text=True,
@@ -103,9 +119,10 @@ def test_generated_hook_runs_standalone_and_denies(tmp_path):
     )
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
-    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert out["hookSpecificOutput"]["permissionDecision"] == expected
     receipts = list((tmp_path / ".frontier-scout" / "receipts").glob("*.json"))
     assert len(receipts) == 1
+    assert json.loads(receipts[0].read_text())["decision"] == expected
 
 
 def test_compiled_workflow_pins_the_compiling_verifier_release(tmp_path):

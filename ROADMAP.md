@@ -13,6 +13,9 @@ evidence — Claude Code and GitHub Actions do the enforcing. Keyless and offlin
 (a policy may opt into the `decision_model`, which makes a network call from the hook); the
 only runtime dependency is `pydantic`.
 
+Pending release in this checkout, Bash grants require exact commands and arguments.
+Existing deployments need to [regenerate their settings and hooks](README.md#full-setup-policy--local-hooks).
+
 Shipped today (P0):
 
 - `frontier-scout agent compile [--target claude] [--repo .] [--out .]` — compile

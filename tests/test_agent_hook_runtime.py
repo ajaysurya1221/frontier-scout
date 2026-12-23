@@ -9,7 +9,7 @@ POLICY = {
     "version": 1,
     "allowed_tools": [],
     "blocked_tools": ["WebSearch"],
-    "allowed_shell_commands": ["pytest", "git status"],
+    "allowed_shell_commands": ["pytest -q", "git status"],
     "blocked_shell_commands": ["rm -rf", "git push --force"],
     "allowed_file_globs": ["src/**", "tests/**"],
     "protected_file_globs": ["**/migrations/**", ".github/workflows/**"],

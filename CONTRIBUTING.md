@@ -17,6 +17,9 @@ Honesty invariants any change must respect:
   native config; Claude Code (hooks + permissions) and GitHub Actions enforce it. Never build
   a runtime, sandbox, MCP gateway, policy language, signed ledger, signed receipt protocol,
   signing daemon, receipt SDK, MCP receipt proxy, or dashboard.
+- **Bash grants require an exact, simple command.** Test the deployed copy as well as
+  the matcher. Keep native settings free of Bash grants and the optional model limited
+  to tightening the static decision.
 - **Static + read-only.** The scan reads file *names*, never contents; the only subprocesses
   are read-only git calls (`rev-parse`, `diff`, `ls-tree`, `cat-file`).
 - **Fail-closed** and **redacted** (`scrub_secrets`). Output is **control evidence, not a

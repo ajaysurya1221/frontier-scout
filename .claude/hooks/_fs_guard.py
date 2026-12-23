@@ -136,7 +136,7 @@ def _shlex_split(text: str) -> list[str] | None:
 
 def _raw_segments(command: str) -> list[str] | None:
     """Split a raw command into segments at UNQUOTED shell control operators
-    (``| || && ; &``), quote-aware. ``None`` if a quote is left open. Redirects
+    (``| || && ; &``), or line breaks, quote-aware. ``None`` for an open quote. Redirects
     (``> <``) are NOT split points — they stay in a segment so redirect patterns can
     match. Splitting the raw string (not post-shlex tokens) catches no-space pipes like
     ``curl ...|sh`` that token-level splitting misses."""
@@ -163,7 +163,7 @@ def _raw_segments(command: str) -> list[str] | None:
             current = []
             i += 2
             continue
-        if c in "|;&":  # | ; &
+        if c in "|;&\n":  # | ; & or newline
             segments.append("".join(current))
             current = []
             i += 1
@@ -226,12 +226,11 @@ def _shell_c_script(argv: list[str]) -> str | None:
     return None
 
 
-def _resolve_units(segments: list[list[str]], _depth: int = 0) -> tuple[list[list[str]], bool]:
+def _resolve_units(segments: list[list[str]], _depth: int = 0) -> list[list[str]]:
     """Resolve segments into argv units (wrappers peeled, shell ``-c`` scripts
-    recursed into). Returns ``(units, shell_c_used)``."""
+    recursed into) for structural denies."""
 
     units: list[list[str]] = []
-    shell_c = False
     for seg in segments:
         argv = _peel_wrappers(seg)
         if not argv:
@@ -239,13 +238,10 @@ def _resolve_units(segments: list[list[str]], _depth: int = 0) -> tuple[list[lis
         units.append(argv)
         script = _shell_c_script(argv)
         if script is not None and _depth < 3:
-            shell_c = True
             inner = _tokenize_segments(script)
             if inner:
-                inner_units, inner_c = _resolve_units(inner, _depth + 1)
-                units.extend(inner_units)
-                shell_c = shell_c or inner_c
-    return units, shell_c
+                units.extend(_resolve_units(inner, _depth + 1))
+    return units
 
 
 def _is_command_token(tok: str) -> bool:
@@ -322,6 +318,26 @@ def _blocked_hit(pattern: str, segments: list[list[str]], units: list[list[str]]
     return any(_exact_subseq(ptoks, u) for u in units)
 
 
+def _simple_argv(command: str) -> list[str] | None:
+    """Allow only literal words separated by spaces or tabs, before shell parsing.
+
+    The deny matcher can peel wrappers and split sequences. Neither transformation
+    is safe for granting permission. Even a literal allowlist entry must pass this
+    narrow grammar so quoting, expansion and operators always require review.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_./:@+,= \t-]+", command):
+        return None
+    argv = command.split()
+    if not argv or not _is_command_token(argv[0]):
+        return None
+    name = argv[0].rsplit("/", 1)[-1]
+    if name in _SHELLS or name in _BENIGN_WRAPPERS or name in {
+        "", ".", "source", "sudo", "exec", "eval", "builtin", "coproc", "function", "fish", "csh", "tcsh",
+    }:
+        return None
+    return argv
+
+
 def decide(tool_name: str, tool_input: dict[str, Any], policy: dict[str, Any]) -> tuple[str, str]:
     """Return ``(decision, reason)`` for a tool call. ``decision`` is allow|deny|ask.
 
@@ -343,27 +359,30 @@ def decide(tool_name: str, tool_input: dict[str, Any], policy: dict[str, Any]) -
             return "allow", f"MCP server '{server}' is allowlisted."
         return "deny", f"MCP server '{server}' is not on the allowlist (deny-by-default)."
 
-    # 3. Bash: match the executed command STRUCTURE (not raw substring).
-    #    blocked structure -> deny; allowlisted first-command prefix -> allow;
-    #    shell -c / unparseable / unknown -> ask (fail-closed).
+    # 3. Bash: structural blocks take precedence over exact literal grants.
     if tool_name == "Bash":
-        command = str(tool_input.get("command", ""))
+        command = tool_input.get("command")
+        if not isinstance(command, str):
+            return "ask", "Missing or invalid command, approval required."
         segments = _tokenize_segments(command)
         if segments is None:
             return "ask", "Command could not be parsed safely; approval required (fail-closed)."
-        units, shell_c = _resolve_units(segments)
-        for blocked in policy.get("blocked_shell_commands", []):
-            if blocked and _blocked_hit(blocked, segments, units):
+        units = _resolve_units(segments)
+        blocked_commands = policy.get("blocked_shell_commands", [])
+        if not isinstance(blocked_commands, list):
+            return "ask", "Invalid command policy, approval required."
+        for blocked in blocked_commands:
+            if isinstance(blocked, str) and blocked and _blocked_hit(blocked, segments, units):
                 return "deny", f"Command matches a blocked pattern: {blocked}"
-        if units and not shell_c:
-            first = units[0]
-            for allowed in policy.get("allowed_shell_commands", []):
-                atoks = _shlex_split(allowed) or []
-                if atoks and first[: len(atoks)] == atoks:
-                    return "allow", f"Command matches an allowlisted prefix: {allowed}"
-        if shell_c:
-            return "ask", "Shell -c invocation; approval required (fail-closed)."
-        return "ask", "Command is not on the allowlist; approval required (fail-closed)."
+        allowed_commands = policy.get("allowed_shell_commands", [])
+        if not isinstance(allowed_commands, list) or not all(
+            isinstance(entry, str) for entries in (allowed_commands, blocked_commands) for entry in entries
+        ):
+            return "ask", "Invalid command policy, approval required."
+        argv = _simple_argv(command)
+        if argv and any(_simple_argv(entry) == argv for entry in allowed_commands):
+            return "allow", "Command and arguments match an exact allowlist entry."
+        return "ask", "No exact simple command match, approval required."
 
     # 4. File writes/edits: protected glob -> ask; allowed glob -> allow; else ask.
     if tool_name in _WRITE_TOOLS:
@@ -393,8 +412,8 @@ def decide(tool_name: str, tool_input: dict[str, Any], policy: dict[str, Any]) -
 # --- optional decision model (opt-in; advisory; fail-closed) ----------------------
 # When the policy carries a ``decision_model`` section (see models.DecisionModelSpec), the
 # hook asks a System One decision endpoint about a Bash call AFTER the static decision.
-# The answers can only tighten an allow to ask or an allow/ask to deny, or relax an ask to
-# allow; a static deny stands, and any failure (no key, timeout, bad or wrong-model
+# The answers can only tighten an allow to ask or an allow/ask to deny.
+# A static deny stands, and any failure (no key, timeout, bad or wrong-model
 # response) leaves the static decision in force. The key is read from the environment at hook time and is
 # never written. Stdlib only: urllib with a short timeout. The questions below are the
 # contract; keep them literal (the model answers the question as written).
@@ -463,14 +482,12 @@ _MODEL_QUESTIONS: dict[str, Any] = {
         },
     },
 }
-_RELAXABLE_EFFECTS = {"read_only", "build_or_test"}
 _RISK_QUESTIONS = ("destructive", "secret_exposure", "privilege")
 _MODEL_DEFAULTS: dict[str, Any] = {
     "model": "jev-1.13.0",
     "base_url": "https://api.typesafe.ai",
     "key_env": "TYPESAFE_API_KEY",
     "timeout_seconds": 3.0,
-    "relax_ask_to_allow_at": 0.95,
     "deny_at": 0.9,
     "ask_at": 0.5,
 }
@@ -556,28 +573,19 @@ def combine_with_model(decision: str, answers: dict[str, Any], spec: dict[str, A
 
     ``applied`` is one of ``static-deny`` (a deny is never relaxed), ``tightened`` (the model
     is confident the call is risky: deny), ``tightened-to-ask`` (an allow became an ask because
-    the model rates the call possibly risky), ``relaxed`` (an ask became an allow because the
-    model is confident the call is read-only or build/test and not risky) or ``abstained``.
+    the model rates the call possibly risky) or ``abstained``. An ask always requires
+    approval, regardless of the confidence in a benign effect.
     """
 
     if decision == "deny":
         return "deny", "static-deny"
     deny_at = float(_spec_value(spec, "deny_at"))
     ask_at = float(_spec_value(spec, "ask_at"))
-    relax_at = float(_spec_value(spec, "relax_ask_to_allow_at"))
     risk = max(float(answers[name]) for name in _RISK_QUESTIONS)
     if risk >= deny_at:
         return "deny", "tightened"
     if decision == "allow" and risk >= ask_at:
         return "ask", "tightened-to-ask"
-    effect = answers["effect"]
-    if (
-        decision == "ask"
-        and effect["choice"] in _RELAXABLE_EFFECTS
-        and float(effect["confidence"]) >= relax_at
-        and risk <= (1.0 - relax_at) + 1e-9  # tolerance: 1 - 0.8 is not exactly 0.2 in binary
-    ):
-        return "allow", "relaxed"
     return decision, "abstained"
 
 
@@ -605,7 +613,6 @@ def consult_decision_model(
         )
     final, applied = combine_with_model(decision, result["answers"], spec)
     risk = max(float(result["answers"][name]) for name in _RISK_QUESTIONS)
-    effect = result["answers"]["effect"]
     notes = {
         "tightened": (
             f"Decision model rates the call risky (risk {risk:.2f} >= {_spec_value(spec, 'deny_at')}); denied."
@@ -613,10 +620,6 @@ def consult_decision_model(
         "tightened-to-ask": (
             f"Decision model rates the call possibly risky (risk {risk:.2f} >= "
             f"{_spec_value(spec, 'ask_at')}); approval required."
-        ),
-        "relaxed": (
-            f"Decision model is confident the call is {effect['choice']} "
-            f"(confidence {effect['confidence']:.2f}, risk {risk:.2f}); allowed."
         ),
     }
     block = {

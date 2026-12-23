@@ -5,6 +5,8 @@ or argument must not trigger a deny."""
 import json
 from pathlib import Path
 
+import pytest
+
 from frontier_scout.agent_firewall import hook_runtime as hr
 
 POLICY = {
@@ -60,8 +62,7 @@ def test_redirect_to_device_denied():
 
 def test_commit_message_with_rm_rf_not_denied():
     d = _d('git commit -m "mention rm -rf in the message"')
-    assert d != "deny"
-    assert d == "allow"  # git commit is allowlisted
+    assert d == "ask"  # the quoted text is not a deny, but the arguments need approval
 
 
 def test_echo_quoted_rm_rf_not_denied():
@@ -79,8 +80,50 @@ def test_commit_message_mentioning_sudo_not_denied():
 # --- allow / fail-closed posture preserved --------------------------------------
 
 def test_plain_allowlisted_commands_allowed():
-    assert _d("pytest -q") == "allow"
-    assert _d("git status -s") == "allow"
+    assert _d("pytest") == "allow"
+    assert _d("  git  status\t") == "allow"
+    assert _d("pytest -q") == "ask"
+    assert _d("git status -s") == "ask"
+
+
+def test_arguments_must_be_explicit_and_in_order():
+    policy = {**POLICY, "allowed_shell_commands": ["pytest -q tests/", "git status -s"]}
+    for command in ("pytest -q tests/", "git status -s"):
+        assert hr.decide("Bash", {"command": command}, policy)[0] == "allow"
+    for command in ("pytest", "pytest tests/ -q", "pytest -q tests/ -x", "git status"):
+        assert hr.decide("Bash", {"command": command}, policy)[0] == "ask"
+
+
+@pytest.mark.parametrize("command", [
+    "pytest && ls", "pytest;ls", "pytest || ls", "pytest|ls", "pytest &", "pytest;",
+    "pytest\nls", "pytest\n", "pytest\r\nls", "pytest > report", "pytest 2>&1",
+    'pytest "tests"', "pytest 'tests'", r"pytest tes\ts", "pytest # note",
+    "pytest $TESTS", "pytest $(ls)", "pytest ${TESTS}", "pytest *", "pytest `ls`",
+    "pytest {a,b}", "pytest ~/tests", "pytest <(ls)", "pytest [ab]", "pytest tests?",
+    "env pytest", "time pytest", "command pytest", "DEBUG=1 pytest", "sh -c pytest",
+    "bash -lc pytest", "/bin/sh -c pytest", "exec pytest",
+])
+def test_shell_syntax_and_wrappers_require_review_even_if_listed(command):
+    assert _d(command) == "ask"
+    policy = {"allowed_shell_commands": [command]}
+    assert hr.decide("Bash", {"command": command}, policy)[0] == "ask"
+
+
+@pytest.mark.parametrize("command", ["rm -rf", "pytest ; sudo ls", "pytest\nsudo ls", "pytest && rm -rf build"])
+def test_block_precedes_exact_and_compound_checks(command):
+    policy = {**POLICY, "allowed_shell_commands": [command]}
+    assert hr.decide("Bash", {"command": command}, policy)[0] == "deny"
+
+
+@pytest.mark.parametrize("allowed", [None, "pytest", ["p", 1], {"p": True}])
+def test_bad_allowlist_cannot_grant_permission(allowed):
+    assert hr.decide("Bash", {"command": "p"}, {"allowed_shell_commands": allowed})[0] == "ask"
+
+
+@pytest.mark.parametrize("command", [None, "", 42, "  ", ["pytest"]])
+def test_only_nonempty_command_strings_are_eligible(command):
+    policy = {"allowed_shell_commands": ["42", "None", "pytest", ""]}
+    assert hr.decide("Bash", {"command": command}, policy)[0] == "ask"
 
 
 def test_bash_dash_c_is_not_auto_allowed():
@@ -154,15 +197,14 @@ def test_source_and_generated_guard_use_structural_matcher(tmp_path):
 
 
 def test_receipt_hashes_full_raw_tool_input_even_when_decision_uses_structure(tmp_path):
-    # The decision keys off parsed structure (so this commit is ALLOWED), but the
-    # receipt's tool_input_hash still covers the FULL raw tool_input — including the
-    # quoted "rm -rf" message text that structural matching deliberately ignored.
+    # Approval is required for the extra arguments. The receipt hash still covers
+    # the quoted message, which deliberately did not trigger a structural deny.
     tool_input = {"command": 'git commit -m "mention rm -rf in the message"'}
     out = hr.handle_pre_tool_use(
         {"tool_name": "Bash", "tool_input": tool_input},
         policy=POLICY, policy_hash="h", repo=str(tmp_path),
     )
-    assert out["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
     receipt_file = next((Path(tmp_path) / ".frontier-scout" / "receipts").glob("*.json"))
     rec = json.loads(receipt_file.read_text())
     assert rec["tool_input_hash"] == hr._input_hash(tool_input)
